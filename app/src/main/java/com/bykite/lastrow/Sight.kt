@@ -28,7 +28,7 @@ object Sight {
     }
 
     private fun teacherBlocks(dx: Double, y: Double): Boolean =
-        y >= 0.0 && ((dx <= 0.23 && y <= 1.49) || (dx <= 0.061 && y <= 1.55) ||
+        dx <= 0.23 && y >= 0.0 && (y <= 1.49 || (dx <= 0.061 && y <= 1.55) ||
             inEllipse(dx, y - 1.63, 0.108, 0.136))
 
     private fun nearestHead(eyes: Array<Pt>, i: Int, x: Double, y: Double): Int {
@@ -44,22 +44,55 @@ object Sight {
         return CLEAR
     }
 
-    fun plan(room: Room, focus: Focus, cm: Int): Plan {
-        require(cm in -150..150 && cm % 5 == 0)
+    fun plan(room: Room, focus: Focus, cm: Int): Plan = Cache().plan(room, focus, cm)
+
+    class Cache {
+        private var last: Table? = null
+
+        fun plan(room: Room, focus: Focus, cm: Int): Plan {
+            require(cm in -150..150 && cm % 5 == 0)
+            val table = last?.takeIf { it.room == room && it.focus == focus }
+                ?: compute(room, focus).also { last = it }
+            return table.at((cm + 150) / 5)
+        }
+    }
+
+    private class Table(
+        val room: Room, val focus: Focus, val eyes: Array<Pt>,
+        val covered: Array<ByteArray>, val blockers: Array<ByteArray>,
+        val counts: List<Int>, val candidates: List<Int>
+    ) {
+        fun at(current: Int): Plan {
+            val hits = List(eyes.size) { i ->
+                val eye = eyes[i]
+                val blocker = blockers[i][current].toInt()
+                val z = when (blocker) {
+                    CLEAR -> 0.0
+                    TEACHER -> 1.0
+                    else -> eyes[blocker].z
+                }
+                val t = z / eye.z
+                val stop = Pt(focus.x + (eye.x - focus.x) * t, focus.y + (eye.y - focus.y) * t, z)
+                Hit(covered[i][current].toInt(), stop, blocker)
+            }
+            // 候选位置按从左到右排列，距离相同时保留左侧。
+            return Plan(hits, counts, cmAt(candidates.minBy { abs(it - current) }))
+        }
+    }
+
+    private fun compute(room: Room, focus: Focus): Table {
         require(focus.w > 0.0 && focus.h > 0.0)
         require(abs(focus.x) <= 1.8 - focus.w / 2)
         require(focus.y in (1.0 + focus.h / 2)..(3.025 - focus.h / 2))
-        val current = (cm + 150) / 5
         val eyes = Array(30) { eye(it, room) }
         val counts = IntArray(teacherX.size)
         val totals = IntArray(teacherX.size)
-        val covered = IntArray(teacherX.size)
-        val hits = ArrayList<Hit>(eyes.size)
+        val covered = Array(eyes.size) { ByteArray(teacherX.size) }
+        val blockers = Array(eyes.size) { ByteArray(teacherX.size) { CLEAR.toByte() } }
 
         for (i in eyes.indices) {
             val eye = eyes[i]
-            covered.fill(0)
-            var blocker = CLEAR
+            val rowHits = covered[i]
             for (row in -1..1) {
                 val y = focus.y + row * focus.h / 2
                 val atY = y + (eye.y - y) / eye.z
@@ -70,30 +103,21 @@ object Sight {
                     // 同一条视线与前排及 z=1 平面的交点可复用于全部站位。
                     for (k in teacherX.indices) {
                         if (head != CLEAR || teacherBlocks(abs(atX - teacherX[k]), atY)) {
-                            covered[k]++
-                            if (k == current && row == 0 && col == 0) {
-                                blocker = if (head != CLEAR) head else TEACHER
+                            rowHits[k]++
+                            if (row == 0 && col == 0) {
+                                blockers[i][k] = (if (head != CLEAR) head else TEACHER).toByte()
                             }
                         }
                     }
                 }
             }
-            for (k in covered.indices) {
-                if (covered[k] > 0) counts[k]++
-                totals[k] += covered[k]
+            for (k in rowHits.indices) {
+                if (rowHits[k] > 0) counts[k]++
+                totals[k] += rowHits[k]
             }
-            val z = when (blocker) {
-                CLEAR -> 0.0
-                TEACHER -> 1.0
-                else -> eyes[blocker].z
-            }
-            val t = z / eye.z
-            val stop = Pt(focus.x + (eye.x - focus.x) * t, focus.y + (eye.y - focus.y) * t, z)
-            hits.add(Hit(covered[current], stop, blocker))
         }
-        val best = counts.indices.minWith(compareBy<Int>(
-            { counts[it] }, { totals[it] }, { abs(it - current) }, { it }
-        ))
-        return Plan(hits, counts.toList(), cmAt(best))
+        val best = counts.indices.minWith(compareBy<Int>({ counts[it] }, { totals[it] }))
+        val candidates = counts.indices.filter { counts[it] == counts[best] && totals[it] == totals[best] }
+        return Table(room, focus, eyes, covered, blockers, counts.toList(), candidates)
     }
 }

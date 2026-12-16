@@ -24,7 +24,7 @@ import com.pico.spatial.ui.design.Text
 import kotlin.math.roundToInt
 
 object Palette {
-    val panel=Color(0xFA10292B)
+    val panel=Color(0xFF10292B)
     val tile=Color(0xFF233F41)
     val line=Color(0xFF426062)
     val paper=Color(0xFFFFF4D9)
@@ -41,12 +41,12 @@ private val pill=RoundedCornerShape(14.dp)
     Text(text=str, color=color, fontSize=size.sp, fontWeight=if(bold) FontWeight.SemiBold else FontWeight.Normal,
         maxLines=lines,overflow=TextOverflow.Ellipsis,modifier=mod)
 }
-@Composable fun Key(label:String, active:Boolean=false, bright:Boolean=false, mod:Modifier=Modifier, action:()->Unit) {
-    Box(mod.heightIn(min=53.dp).clip(pill)
+@Composable fun Key(label:String, active:Boolean=false, bright:Boolean=false, mod:Modifier=Modifier, large:Boolean=false, action:()->Unit) {
+    Box(mod.heightIn(min=if(large)68.dp else 53.dp).clip(pill)
         .background(if(bright)Palette.mint else if(active)Palette.moss else Palette.tile)
         .border(1.dp,if(active||bright)Palette.mint else Palette.line,pill)
         .clickable(role=Role.Button,onClick=action).padding(horizontal=14.dp,vertical=9.dp),contentAlignment=Alignment.Center) {
-        Label(label,19,if(bright) Palette.panel else if(active) Palette.mint else Palette.paper,true)
+        Label(label,if(large)24 else 19,if(bright) Palette.panel else if(active) Palette.mint else Palette.paper,true)
     }
 }
 @Composable fun Panel(mod:Modifier, body:@Composable ColumnScope.()->Unit) {
@@ -61,8 +61,7 @@ private val pill=RoundedCornerShape(14.dp)
 }
 
 @Composable fun SeatView(){
-    val s=Desk.state
-    val scene=Desk.scene
+    val (s,scene)=Desk.panel
     val view=scene.plan.hits[s.seat]
     val ctx=LocalContext.current
     val own=s.lesson==3
@@ -71,6 +70,7 @@ private val pill=RoundedCornerShape(14.dp)
     val perspective=Desk.perspective && !original
     val image=Desk.slide?:return
     val pin=Desk.showArea
+    val opening=Desk.opening
     val issue=when(view.covered){0->"无遮挡";51->"完全被挡";else->"部分被挡"}
     val cause=when(view.blocker){-1->"讲者挡住中心";-2->if(view.covered==0)"中心和边缘畅通" else "中心畅通，边缘受挡";else->seatLabel(view.blocker)+" 挡住中心"}
     Strip {
@@ -104,13 +104,17 @@ private val pill=RoundedCornerShape(14.dp)
             c.scale(size.width/Board.W,size.height/Board.H)
             c.clipRect(0,0,Board.W,Board.H)
             Board.drawSeat(c,image,scene,original,pin,perspective)
+            if(BuildConfig.DEBUG)Desk.seatDrawn(scene)
         }finally{ c.restoreToCount(level) }
     }
-    Strip {
+    if(opening) Label("你读到的是多少 dB？",23,Palette.paper,true)
+    else Strip {
         Label("本席$title · $issue",23,if(view.covered==0)Palette.mint else Palette.coral,true,mod=Modifier.weight(1f))
         Label("${view.covered} / 51 点受阻",19,Palette.sage)
     }
-    Label(when{own && original->"点图标记要检查的笔画，再切回座位。"
+    Label(when{
+        opening->"记住读数，再让讲者左移 25 cm。"
+        own && original->"点图标记要检查的笔画，再切回座位。"
         perspective->"$cause   ·   水平视场 90° 模拟"
         else->"$cause   ·   幕面放大示意"},18,Palette.sage)
     Strip {
@@ -121,12 +125,12 @@ private val pill=RoundedCornerShape(14.dp)
                 val f=s.marked
                 val narrow=f.w>.15
                 Desk.showArea=true
-                Desk.own?.let { Desk.set(s.markImage(f.x/3.6+.5,(3.025-f.y)/2.025,it.width,it.height,if(narrow).1 else .22,if(narrow).05 else .11) ?: s) }
+                Desk.own?.let { Desk.set(Desk.state.markImage(f.x/3.6+.5,(3.025-f.y)/2.025,it.width,it.height,if(narrow).1 else .22,if(narrow).05 else .11) ?: Desk.state) }
             }
         }else{
             Key(if(s.lift)"还原高度" else "上移 55 cm",s.lift,mod=Modifier.weight(1f)){
                 Desk.original=false
-                Desk.set(s.copy(lift=!s.lift))
+                Desk.set(Desk.state.copy(lift=!s.lift))
             }
         }
     }
@@ -162,7 +166,9 @@ private val pill=RoundedCornerShape(14.dp)
         progressBarRangeInfo=ProgressBarRangeInfo(s.cm.toFloat(),-150f..150f,59)
         setProgress { Desk.move(it.roundToInt());true }
     }.pointerInput(Unit){detectTapGestures{fromX(it.x,size.width)}}
-     .pointerInput(Unit){detectHorizontalDragGestures{change,_->fromX(change.position.x,size.width)}}) {
+     .pointerInput(Unit){detectHorizontalDragGestures(
+        onDragEnd=Desk::finishDrag,onDragCancel=Desk::finishDrag
+    ){change,_->Desk.drag(trackCm(change.position.x,size.width))}}) {
         val step=size.width/61
         val lowest=plan.counts.minOrNull()
         plan.counts.forEachIndexed{i,n->
@@ -178,15 +184,27 @@ private val pill=RoundedCornerShape(14.dp)
     }
 }
 
+private val seatShape=RoundedCornerShape(10.dp)
+
+@Composable private fun RowScope.SeatCell(index:Int,blocked:Boolean,chosen:Boolean) {
+    Box(Modifier.weight(1f).height(47.dp)
+        .background(if(blocked)Palette.clay else Palette.moss,seatShape)
+        .then(if(chosen)Modifier.border(3.dp,Palette.amber,seatShape)else Modifier)
+        .semantics{contentDescription=seatLabel(index)+if(blocked)" 受挡" else " 畅通";selected=chosen}
+        .clickable(role=Role.Button){Desk.seat(index)},contentAlignment=Alignment.Center) {
+        Label(if(blocked)"×" else "○",23,if(blocked)Palette.paper else Palette.mint,true)
+    }
+}
+
 @Composable fun Seating(){
-    val s=Desk.state
-    val plan=Desk.scene.plan
+    val (s,scene,base)=Desk.panel
+    val plan=scene.plan
     if(Pane.EYE.mounted==null && Desk.message.isNotEmpty()) Label(Desk.message,17,Palette.amber,lines=2)
-    val num=plan.hits.count{it.covered>0}
+    val num=plan.counts[(s.cm+150)/5]
     val best=plan.bestCm
     val min=plan.counts[(best+150)/5]
-    val base=remember(s.room,s.focus){Sight.plan(s.room,s.focus,0)}
-    val lost=plan.newlyBlocked(base)
+    val lost=remember(plan,base){plan.newlyBlocked(base)}
+    val opening=Desk.opening
     var adjust by remember { mutableStateOf(false) }
     Strip {
         Label(if(adjust)"教室设置" else "全班视线",31,Palette.paper,true,mod=Modifier.weight(1f))
@@ -198,7 +216,7 @@ private val pill=RoundedCornerShape(14.dp)
     }
     Strip {
         Label("$num / 30",36,if(num==0)Palette.mint else Palette.coral,true)
-        Label("席的${detailNames[s.lesson]}受挡",22)
+        Label(if(opening)"席的重点区域受挡" else "席的${detailNames[s.lesson]}受挡",22)
     }
     Label("前排在上     × 受挡     ○ 畅通     金框为当前座",17,Palette.sage)
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -207,15 +225,7 @@ private val pill=RoundedCornerShape(14.dp)
                 Label("${row+1}",18,Palette.sage,mod=Modifier.width(18.dp))
                 repeat(5){col->
                     val i=row*5+col
-                    val bad=plan.hits[i].covered>0
-                    val selected=i==s.seat
-                    val shape=RoundedCornerShape(10.dp)
-                    Box(Modifier.weight(1f).height(47.dp).clip(shape).background(if(bad)Palette.clay else Palette.moss)
-                        .then(if(selected)Modifier.border(3.dp,Palette.amber,shape)else Modifier)
-                        .semantics{contentDescription=seatLabel(i)+if(bad)" 受挡" else " 畅通";this.selected=selected}
-                        .clickable(role=Role.Button){Desk.seat(i)},contentAlignment=Alignment.Center){
-                        Label(if(bad)"×" else "○",23,if(bad)Palette.paper else Palette.mint,true)
-                    }
+                    SeatCell(i,plan.hits[i].covered>0,i==s.seat)
                 }
             }
         }
@@ -231,15 +241,17 @@ private val pill=RoundedCornerShape(14.dp)
         Key("右移 5",mod=Modifier.weight(1f)){Desk.move(s.cm+5)}
     }
     val action=when{
+        opening -> "左移 25 cm  ·  再读一次"
         num==0 && s.cm==0 && !s.lift -> "换一页试讲"
         num==0 -> "复看最初站位"
         s.cm==best -> "查看仍受挡的座位"
         else -> "${shift(best-s.cm)}  ·  预计剩 $min 席受挡"
     }
-    Key(action,bright=true,mod=Modifier.fillMaxWidth()){
+    Key(action,bright=lost.isEmpty() || plan.hits[s.seat].covered>0,mod=Modifier.fillMaxWidth()){
         when{
+            opening->Desk.move(-25)
             num==0 && s.cm==0 && !s.lift->Desk.choose((s.lesson+1)%3)
-            num==0->{Desk.original=false;Desk.set(s.copy(cm=0,lift=false))}
+            num==0->{Desk.original=false;Desk.set(Desk.state.copy(cm=0,lift=false))}
             s.cm==best->Desk.seat((1..30).map{(s.seat+it)%30}.first{plan.hits[it].covered>0})
             else->Desk.move(best)
         }
@@ -251,7 +263,8 @@ private val pill=RoundedCornerShape(14.dp)
         else->"拖动色带移动讲者，金点为建议位置。"
     }
     if(lost.isNotEmpty()) {
-        Key("新受挡 ${lost.size} 席  ·  换过去看",mod=Modifier.fillMaxWidth()) {
+        val restored=base.counts[30]-num+lost.size
+        Key("${restored} 席恢复，${lost.size} 席新受挡  ·  换座看",bright=plan.hits[s.seat].covered==0,mod=Modifier.fillMaxWidth()) {
             Desk.seat(lost.lastOrNull { it<s.seat } ?: lost.last())
         }
     } else Label(note,17,Palette.sage,lines=2)
@@ -261,14 +274,14 @@ private val pill=RoundedCornerShape(14.dp)
     val r=s.room
     Label("模拟教室   ·   幕宽 3.60 m，底高 1.00 m",18,Palette.sage)
     Strip{
-        Key("空座",!r.heads,mod=Modifier.weight(1f)){Desk.set(s.copy(room=r.copy(heads=false)))}
-        Key("计入前排头部",r.heads,mod=Modifier.weight(1f)){Desk.set(s.copy(room=r.copy(heads=true)))}
+        Key("空座",!r.heads,mod=Modifier.weight(1f)){Desk.set(Desk.state.copy(room=r.copy(heads=false)))}
+        Key("计入前排头部",r.heads,mod=Modifier.weight(1f)){Desk.set(Desk.state.copy(room=r.copy(heads=true)))}
     }
     @Composable fun choices(title:String,values:List<Double>,current:Double,change:(Double)->Room){
         Label(title,19,Palette.sage)
         Strip{
             for(v in values)Key("%.2f m".format(v),v==current,mod=Modifier.weight(1f)){
-                Desk.set(s.copy(room=change(v)))
+                Desk.set(Desk.state.copy(room=change(v)))
             }
         }
     }
@@ -276,5 +289,5 @@ private val pill=RoundedCornerShape(14.dp)
     choices("前后排间距",listOf(.8,1.0,1.3),r.pitch){r.copy(pitch=it)}
     choices("每排地面抬升",listOf(0.0,.14,.20),r.rise){r.copy(rise=it)}
     Label("讲者距幕 1 m，坐姿眼高 1.20 m。视线连到标记中心，座位颜色按整个标记区计算。",18,Palette.sage,lines=3)
-    Key("恢复默认教室",mod=Modifier.fillMaxWidth()){ Desk.set(s.copy(room=Room())) }
+    Key("恢复默认教室",mod=Modifier.fillMaxWidth()){ Desk.set(Desk.state.copy(room=Room())) }
 }

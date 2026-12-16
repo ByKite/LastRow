@@ -4,7 +4,10 @@ import android.graphics.Bitmap
 import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
+import java.util.IdentityHashMap
 import kotlin.math.*
+
+private const val SHADES = 8
 
 // Each solid samples one swatch, so furniture and architecture can share a single material.
 private enum class Swatch(val rgb: Int) {
@@ -16,18 +19,21 @@ private enum class Swatch(val rgb: Int) {
 }
 
 internal fun classroomPalette(): Bitmap {
-    val colors = Swatch.entries
-    val width = colors.size * 32
+    val width = Swatch.entries.size * SHADES * 16
     return Bitmap.createBitmap(IntArray(width * 32) {
-        val paint = colors[it % width / 32]
+        val tile = it % width / 16
+        val paint = Swatch.entries[tile / SHADES]
+        val light = 1.0 - .064 * (tile % SHADES)
         val grain = when (paint) {
             Swatch.OAK, Swatch.HONEY, Swatch.BIRCH -> {
-                val y = it / width + sin(it % 32 * .16) * 1.4
+                val y = it / width + sin(it % 16 * .32) * 1.4
                 (5*sin(y*1.3) + 3*cos(y*.6)).roundToInt()
             }
             else -> 0
         }
-        (paint.rgb + grain*0x010101) or (255 shl 24)
+        val rgb = paint.rgb + grain*0x010101
+        fun shade(shift: Int) = (((rgb shr shift) and 255) * light).roundToInt() shl shift
+        (255 shl 24) or shade(16) or shade(8) or shade(0)
     },width,32,Bitmap.Config.ARGB_8888)
 }
 
@@ -38,25 +44,48 @@ private fun Pt.cross(o: Pt) = Pt(y*o.z-z*o.y, z*o.x-x*o.z, x*o.y-y*o.x)
 private fun Pt.unit() = this * (1.0 / sqrt(x*x + y*y + z*z).coerceAtLeast(1e-10))
 private fun Pt.vector() = Vector3(x.toFloat(), y.toFloat(), z.toFloat())
 
-private class Parts {
+private val tiles = List(Swatch.entries.size * SHADES) { i ->
+    val width = Swatch.entries.size * SHADES
+    val a = (i + .07f) / width
+    val b = (i + .93f) / width
+    listOf(Vector2(a,0f),Vector2(b,0f),Vector2(b,1f),Vector2(a,1f))
+}
+
+private fun Swatch.mark() = tiles[ordinal*SHADES][0]
+
+private class Parts(flat: Boolean = false) {
     private val points = ArrayList<Vector3>()
     private val normals = ArrayList<Vector3>()
     private val uv = ArrayList<Vector2>()
     private val indices = ArrayList<Int>()
-    private val palette = Swatch.entries.map {
-        val a = (it.ordinal + .07f) / Swatch.entries.size
-        val b = (it.ordinal + .93f) / Swatch.entries.size
-        listOf(Vector2(a,0f),Vector2(b,0f),Vector2(b,1f),Vector2(a,1f))
-    }
+    // Unlit markers have no hard normal or UV seams: each corner needs only one vertex.
+    private val shared = if (flat) IdentityHashMap<Pt,Int>() else null
 
     private fun face(color: Swatch, a: Pt, b: Pt, c: Pt, d: Pt) {
-        val n = (b-a).cross(c-a).unit().vector()
-        val i = points.size
-        points.add(a.vector()); points.add(b.vector()); points.add(c.vector()); points.add(d.vector())
-        repeat(4) { normals.add(n) }
-        uv.addAll(palette[color.ordinal])
-        indices.add(i); indices.add(i+1); indices.add(i+2)
-        indices.add(i); indices.add(i+2); indices.add(i+3)
+        fun triangles(i: Int, j: Int, k: Int, l: Int) {
+            indices.add(i); indices.add(j); indices.add(k)
+            indices.add(i); indices.add(k); indices.add(l)
+        }
+        if (shared != null) {
+            fun vertex(p: Pt) = shared.getOrPut(p) {
+                points.add(p.vector())
+                normals.add(Vector3.UP)
+                uv.add(color.mark())
+                points.lastIndex
+            }
+            triangles(vertex(a),vertex(b),vertex(c),vertex(d))
+        } else {
+            val n = (b-a).cross(c-a).unit()
+            val i = points.size
+            points.add(a.vector()); points.add(b.vector()); points.add(c.vector()); points.add(d.vector())
+            val normal = n.vector()
+            repeat(4) { normals.add(normal) }
+            // Wood grain runs through each light level, with warm key and weaker side fill.
+            val key = max(0.0, .84*n.y + .36*n.z - .40*n.x)
+            val level = (5-5*key-1.3*n.y-.9*n.z).roundToInt().coerceIn(0,SHADES-1)
+            uv.addAll(tiles[color.ordinal*SHADES+level])
+            triangles(i,i+1,i+2,i+3)
+        }
     }
 
     private fun band(color: Swatch, bottom: Array<Pt>, top: Array<Pt>) {
@@ -76,10 +105,10 @@ private class Parts {
         band(color, a, b)
     }
 
-    fun oval(color: Swatch, p: Pt, rx: Double, ry: Double, rz: Double, sides: Int = 10) {
+    fun oval(color: Swatch, p: Pt, rx: Double, ry: Double, rz: Double, sides: Int = 10, rings: Int = 6) {
         var lower = emptyArray<Pt>()
-        for (j in 0..6) {
-            val t = PI*(j/6.0-.5)
+        for (j in 0..rings) {
+            val t = PI*(j.toDouble()/rings-.5)
             val r = cos(t).coerceAtLeast(.001)
             val upper = Array(sides) { i ->
                 val a = 2*PI*i/sides
@@ -182,6 +211,7 @@ private fun Parts.desk(p: Pt, i: Int, heads: Boolean) {
 }
 
 internal fun lecturerMesh(): MeshModel = with(Parts()) {
+    box(Swatch.WHITE,0.0,.049,0.0,.045,.015,.34)
     for (side in listOf(-1,1)) {
         rod(Swatch.BASE,Pt(.079*side,.91,0.0),Pt(.119*side,.064,0.0),.085)
         box(Swatch.GRAPHITE,.116*side,.079,.039,.151,.102,.276)
@@ -199,27 +229,14 @@ internal fun lecturerMesh(): MeshModel = with(Parts()) {
     model()
 }
 
-internal fun overlayMesh(s: Scene): MeshModel = with(Parts()) {
-    for ((i,hit) in s.plan.hits.withIndex()) {
-        val p = Sight.eye(i,s.room)
-        val selected = s.seat == i
-        val color = if (hit.covered>0) Swatch.CORAL else Swatch.MINT
-        val pin = if (s.room.heads) p+Pt(0.0,.165,0.0) else p
-        box(color,p.x,p.y-.347,p.z+.258,.374,.083,.018)
-        oval(color,pin,.065,.065,.065,6)
-        if (selected) {
-            box(Swatch.AMBER,p.x,p.y-.221,p.z+.251,.54,.047,.079)
-            box(Swatch.AMBER,p.x,p.y-.46,p.z-.074,.80,.065,.042)
-            oval(Swatch.AMBER,pin+Pt(0.0,.227,0.0),.06,.06,.06,6)
-        }
-        if (s.rays) {
-            val ray = if (hit.blocker == -2) Swatch.MINT else Swatch.CORAL
-            rod(ray,p,hit.stop,if (selected) .024 else .008)
-            if (selected && hit.blocker != -2) oval(ray,hit.stop,.053,.053,.053,8)
-        }
-    }
-    val best = s.plan.counts.minOrNull()
-    for ((i,blocked) in s.plan.counts.withIndex()) {
+internal fun bestPositionMesh(): MeshModel = with(Parts(flat=true)) {
+    box(Swatch.AMBER,0.0,.052,1.177,.11,.025,.107)
+    model()
+}
+
+private fun trackMesh(counts: List<Int>): MeshModel = with(Parts(flat=true)) {
+    val best = counts.minOrNull()
+    for ((i,blocked) in counts.withIndex()) {
         val x = (i-30)*.05
         val ink = when {
             blocked==0 -> Swatch.MINT
@@ -229,7 +246,93 @@ internal fun overlayMesh(s: Scene): MeshModel = with(Parts()) {
         }
         box(ink,x,.033,1.0,.05,.015,.13+.009*min(17,blocked))
     }
-    box(Swatch.AMBER,s.plan.bestCm*.01,.052,1.177,.11,.025,.107)
-    box(Swatch.WHITE,s.cm*.01,.049,1.0,.045,.015,.34)
     model()
+}
+
+private fun Pt.pin(room: Room) = if (room.heads) this+Pt(0.0,.165,0.0) else this
+private val Hit.seatColor get() = if (covered>0) Swatch.CORAL else Swatch.MINT
+private val Hit.rayColor get() = if (blocker == -2) Swatch.MINT else Swatch.CORAL
+
+private fun seatMesh(s: Scene): MeshModel = with(Parts(flat=true)) {
+    s.plan.hits.forEachIndexed { i, hit ->
+        val p = Sight.eye(i,s.room)
+        box(hit.seatColor,p.x,p.y-.347,p.z+.258,.374,.083,.018)
+        oval(hit.seatColor,p.pin(s.room),.065,.065,.065,sides=5,rings=2)
+    }
+    model()
+}
+
+private fun selectedMesh(s: Scene): MeshModel = with(Parts(flat=true)) {
+    val p = Sight.eye(s.seat,s.room)
+    box(Swatch.AMBER,p.x,p.y-.221,p.z+.251,.54,.047,.079)
+    box(Swatch.AMBER,p.x,p.y-.46,p.z-.074,.80,.065,.042)
+    oval(Swatch.AMBER,p.pin(s.room)+Pt(0.0,.227,0.0),.06,.06,.06,6)
+    val hit = s.plan.hits[s.seat]
+    rod(hit.rayColor,p,hit.stop,.024)
+    if (hit.blocker != -2) oval(hit.rayColor,hit.stop,.053,.053,.053,8)
+    model()
+}
+
+private fun lineMesh(s: Scene): MeshModel = with(Parts(flat=true)) {
+    s.plan.hits.forEachIndexed { i, hit -> rod(hit.rayColor,Sight.eye(i,s.room),hit.stop,.008) }
+    model()
+}
+
+// Each seat occupies the same contiguous span. Copy only the changed attribute streams.
+private fun MeshModel.recolor(s: Scene): MeshModel {
+    val stride = positions.size/s.plan.hits.size
+    val colors = ArrayList<Vector2>(positions.size)
+    for (hit in s.plan.hits) {
+        val uv = hit.seatColor.mark()
+        repeat(stride) { colors.add(uv) }
+    }
+    return MeshModel(positions=positions,triangleIndices=triangleIndices,normals=normals,uv0=colors)
+}
+
+private fun MeshModel.adjustLines(old: Scene, s: Scene): MeshModel {
+    var vertices: MutableList<Vector3>? = null
+    var colors: MutableList<Vector2>? = null
+    val stride = positions.size/s.plan.hits.size
+    for (i in s.plan.hits.indices) {
+        val hit = s.plan.hits[i]
+        if (hit.stop == old.plan.hits[i].stop) continue
+        if (vertices == null) {
+            vertices = positions.toMutableList()
+            colors = checkNotNull(uv0).toMutableList()
+        }
+        val line = Parts(flat=true).apply { rod(hit.rayColor,Sight.eye(i,s.room),hit.stop,.008) }.model()
+        check(line.positions.size == stride)
+        for (j in 0 until stride) {
+            vertices[i*stride+j] = line.positions[j]
+            colors!![i*stride+j] = hit.rayColor.mark()
+        }
+    }
+    return if (vertices==null) this else MeshModel(positions=vertices,triangleIndices=triangleIndices,normals=normals,uv0=colors)
+}
+
+internal class OverlayMeshes private constructor(
+    val track: MeshModel, val seats: MeshModel, val lines: MeshModel, val selected: MeshModel
+) {
+    constructor(s: Scene): this(trackMesh(s.plan.counts),seatMesh(s),lineMesh(s),selectedMesh(s))
+
+    fun next(old: Scene, s: Scene): OverlayMeshes {
+        if (old.room != s.room) return OverlayMeshes(s)
+        if (old.plan === s.plan && old.seat==s.seat && old.rays==s.rays) return this
+        val before = old.plan.hits
+        val after = s.plan.hits
+        val recolor = before !== after && after.indices.any { before[it].seatColor != after[it].seatColor }
+        val focusChanged = old.focus.x!=s.focus.x || old.focus.y!=s.focus.y
+        val highlight = old.seat!=s.seat || before[s.seat].stop!=after[s.seat].stop
+        return OverlayMeshes(
+            if (old.plan.counts==s.plan.counts) track else trackMesh(s.plan.counts),
+            if (recolor) seats.recolor(s) else seats,
+            when {
+                !s.rays -> lines
+                !old.rays || focusChanged -> lineMesh(s)
+                before === after -> lines
+                else -> lines.adjustLines(old,s)
+            },
+            if (highlight) selectedMesh(s) else selected,
+        )
+    }
 }

@@ -28,14 +28,24 @@ class LastRowApplication:Application() {
     }
 }
 
+// The side panels don't depend on the rotation or ray display of the diorama.
+data class PanelView(val state:Session, val scene:Scene, val center:Plan)
+
 object Desk {
     private lateinit var app:Application
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var interacted=false
     var state by mutableStateOf(Session())
         private set
-    var scene by mutableStateOf(with(state) { Scene(room,focus,cm,seat,solve(),angle,rays) })
+    private val sight=Sight.Cache()
+    var scene by mutableStateOf(with(state) { Scene(room,focus,cm,seat,sight.plan(room,focus,cm),angle,rays) })
         private set
+    var panel by mutableStateOf(PanelView(state,scene,scene.plan))
+        private set
+    private var dragging=false
+    @Volatile private var timing:DrawTiming?=null
+    fun modelUpdated(s:Scene,begin:Long) { timing?.mark(s,begin) }
+    fun seatDrawn(s:Scene) { timing?.mark(s,null) }
     var own by mutableStateOf<Bitmap?>(null)
         private set
     private val prefs get()=app.getSharedPreferences("practice",0)
@@ -46,6 +56,7 @@ object Desk {
     var original by mutableStateOf(false)
     var perspective by mutableStateOf(false)
     var showArea by mutableStateOf(false)
+    val opening by derivedStateOf { panel.state.readFirst && !original && !showArea }
     private var noticeJob:Job?=null
 
     fun init(application:Application) {
@@ -91,26 +102,60 @@ object Desk {
         set(state.reset())
     }
     fun move(cm:Int) { original=false; set(state.move(cm)) }
+    fun drag(cm:Int) { original=false; set(state.move(cm),continuous=true) }
+    fun finishDrag() {
+        if(dragging) save(false)
+    }
+    private fun save(newImage:Boolean) {
+        dragging=false
+        val edit=prefs.edit().putString("session",state.encode())
+        if(newImage)edit.putLong("image",SlideImport.stamp(app))
+        edit.apply()
+    }
     fun seat(index:Int) { original=false; set(state.copy(seat=index)) }
-    fun set(next:Session,refresh:Boolean=false,persist:Boolean=true) {
+    fun set(next:Session,refresh:Boolean=false,persist:Boolean=true,continuous:Boolean=false) {
         val prev=state
         if(next.lesson==3 && own==null)return
         if(!refresh && prev==next)return
-        val recalc=prev.cm!=next.cm || prev.room!=next.room || prev.focus!=next.focus
-        val plan=if(recalc)next.solve() else scene.plan
+        val started=if(BuildConfig.DEBUG)System.nanoTime() else 0L
+        val changed=prev.room!=next.room || prev.focus!=next.focus
+        val recalc=prev.cm!=next.cm || changed
+        val plan=if(recalc)sight.plan(next.room,next.focus,next.cm) else scene.plan
         val boardChanged=refresh||prev.lesson!=next.lesson||prev.lift!=next.lift
         if(boardChanged)slide=Board.make(app.resources,next,own)
         state=next
         scene=with(next) { Scene(room,focus,cm,seat,plan,angle,rays) }
+        if(recalc || prev.seat!=next.seat || boardChanged) {
+            val center=if(next.cm==0)plan else if(changed)sight.plan(next.room,next.focus,0) else panel.center
+            panel=PanelView(next,scene,center)
+            if(BuildConfig.DEBUG && persist && Pane.EYE.mounted!=null && Pane.STUDIO.mounted!=null) {
+                timing=DrawTiming(scene,started)
+            }
+        }
         if(persist) {
             interacted=true
-            val edit=prefs.edit().putString("session",next.encode())
-            if(refresh && next.lesson==3)edit.putLong("image",SlideImport.stamp(app))
-            edit.apply()
+            if(continuous) dragging=true else save(refresh && next.lesson==3)
         }
         if(recalc||prev.seat!=next.seat||boardChanged||prev.rays!=next.rays) {
             Log.i("LastRow","case=${next.lesson} seat=${next.seat} cm=${next.cm} lift=${next.lift} heads=${next.room.heads} rays=${next.rays} hit=${plan.hits[next.seat].covered} blocked=${plan.counts[(next.cm+150)/5]} best=${plan.bestCm}")
         }
+    }
+}
+
+// Debug timings stop at SDK submission and the Canvas draw callback, before display scanout.
+private class DrawTiming(val scene:Scene, val start:Long) {
+    private var model=0L
+    private var seat=0L
+    private var submit=0L
+    @Synchronized fun mark(rendered:Scene,begin:Long?) {
+        if(scene!==rendered || (model!=0L && seat!=0L)) return
+        val now=System.nanoTime()
+        if(begin!=null && model==0L) {
+            submit=(now-begin)/1000
+            model=(now-start)/1000
+        }
+        if(begin==null && seat==0L) seat=(now-start)/1000
+        if(model!=0L && seat!=0L)Log.i("LastRowPerf","seat=${scene.seat} cm=${scene.cm} modelUs=$model seatUs=$seat submitUs=$submit")
     }
 }
 
@@ -133,26 +178,28 @@ internal enum class Pane(val id:String){
 @Composable private fun WindowContainerScope.Stage(tag:String) {
     Pane.STUDIO.Track(tag)
     val nav=LocalSpatialNavigator.current
-    val s=Desk.state
+    val rays by remember { derivedStateOf { Desk.state.rays } }
+    val opening=Desk.opening
+    val side by remember { derivedStateOf { Desk.state.angle==69f } }
     PicoTheme {
         Box(Modifier.windowConstraints(1100.dp,960.dp,1100.dp)) {
             Desk.slide?.let { bitmap ->
-                this@Stage.Classroom(Modifier.fillMaxSize(),Desk.scene,bitmap,Desk::seat,Desk::move) {
-                    if(it.isFinite()) Desk.set(Desk.state.copy(angle=it%360f))
+                this@Stage.Classroom(Modifier.fillMaxSize(),Desk.scene,bitmap,Desk::seat,Desk::drag,Desk::finishDrag) {
+                    if(it.isFinite()) Desk.set(Desk.state.copy(angle=it%360f),continuous=true)
                 }
             }
             Toolbar(contentConfiguration=ToolbarDefaults.contentConfiguration(
                 enableMaterial=false,backgroundColor=Palette.panel,cornerSize=24.dp,
                 contentPadding=PaddingValues(horizontal=14.dp,vertical=12.dp)
             )){
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    Key("座位视角",Pane.EYE.mounted!=null){Pane.EYE.toggle(nav)}
-                    Key("选座台",Pane.SEATS.mounted!=null){Pane.SEATS.toggle(nav)}
-                    Key(if(s.rays)"收起视线" else "展开视线"){ Desk.set(s.copy(rays=!s.rays)) }
-                    Key(if(s.angle==69f)"回到正面" else "转到侧面"){Desk.set(s.copy(angle=if(s.angle==69f)-18f else 69f))}
-                    Key("左移25cm"){Desk.move(s.cm-25)}
-                    Key("推荐站位",bright=true){Desk.move(Desk.scene.plan.bestCm)}
-                    Key("重来"){Desk.reset()}
+                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Key("座位视角",Pane.EYE.mounted!=null,large=true){Pane.EYE.toggle(nav)}
+                    Key("选座台",Pane.SEATS.mounted!=null,large=true){Pane.SEATS.toggle(nav)}
+                    Key(if(rays)"只看本席" else "全班视线",large=true){ Desk.set(Desk.state.copy(rays=!rays)) }
+                    Key(if(side)"回到正面" else "转到侧面",large=true){Desk.set(Desk.state.copy(angle=if(side)-18f else 69f))}
+                    Key("左移25cm",bright=opening,large=true){Desk.move(Desk.state.cm-25)}
+                    Key("推荐站位",bright=!opening,large=true){Desk.move(Desk.scene.plan.bestCm)}
+                    Key("重来",large=true){Desk.reset()}
                 }
             }
         }

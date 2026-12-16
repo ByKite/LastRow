@@ -12,8 +12,9 @@ private val targets = listOf(Focus(), Focus(-.42,1.52,.055,.055), Focus(.49,1.71
 data class Session(
     val lesson:Int=0, val seat:Int=27, val cm:Int=0, val lift:Boolean=false,
     val room:Room=Room(), val marked:Focus=Focus(0.0,2.0125,.22,.11),
-    val angle:Float=-18f, val rays:Boolean=true
+    val angle:Float=-18f, val rays:Boolean=false
 ) {
+    val readFirst:Boolean get() = lesson==0 && seat==27 && cm==0 && !lift && room==Room()
     val focus:Focus get() = if (lesson==3) marked else targets[lesson].let { if(lift) it.copy(y=it.y+.55) else it }
     fun move(value:Int) = copy(cm=(value.coerceIn(-150,150)/5.0).roundToInt()*5)
     fun reset() = Session(marked=marked)

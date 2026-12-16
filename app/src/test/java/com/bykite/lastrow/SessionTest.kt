@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionTest {
+    @Test fun openingDoesNotGiveAwayTheAnswer() {
+        val s=Session()
+        assertFalse(s.rays)
+        assertTrue(s.readFirst)
+        assertTrue(s.copy(angle=69f,rays=true).readFirst)
+        assertFalse(s.move(-25).readFirst)
+        assertFalse(s.copy(seat=25).readFirst)
+        assertFalse(s.copy(lift=true).readFirst)
+        assertFalse(s.select(1).readFirst)
+        assertTrue(s.move(-70).reset().readFirst)
+        assertTrue(Session.read(s.copy(rays=true).encode(),false).rays)
+    }
+
     @Test fun nominalPerspectiveAndNewObstructions() {
         val center = Sight.eye(27,Room())
         assertEquals(0.0, screenPoint(center,0.0,2.0125).first,1e-9)

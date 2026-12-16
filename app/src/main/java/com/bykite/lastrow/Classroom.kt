@@ -35,8 +35,14 @@ private class ClassroomStage {
     private lateinit var orbit: Entity
     private lateinit var room: Entity
     private lateinit var teacher: Entity
+    private lateinit var bestPosition: Entity
     private lateinit var furniture: MeshResource
-    private lateinit var overlays: MeshResource
+    private lateinit var overlays: OverlayMeshes
+    private lateinit var trackMesh: MeshResource
+    private lateinit var markerMesh: MeshResource
+    private lateinit var rayMesh: MeshResource
+    private lateinit var selectionMesh: MeshResource
+    private lateinit var rays: Entity
     private lateinit var screen: UnlitMaterial
     private var active: TextureResource? = null
     private var retiring: TextureResource? = null
@@ -80,25 +86,29 @@ private class ClassroomStage {
         orbit = node(frame)
         room = node(orbit)
         teacher = node(room)
-        place(s)
         val colors = own(TextureResource.create(classroomPalette(),option))
         val swatches = MaterialTextureParameter(colors,sampler,0)
-        val wood = own(PhysicallyBasedMaterial.create(BlendingMode.OPAQUE)).apply {
-            setBaseColor(Color4.WHITE)
+        val markers = plain().apply {
             setBaseColorTextureParameter(swatches)
-            setRoughness(.69f)
-            setMetallic(.035f)
-            setCullingMode(MaterialCullingMode.NONE)
+            setCullingMode(MaterialCullingMode.BACK)
         }
-        val markers = plain().apply { setBaseColorTextureParameter(swatches) }
         screen = plain()
         project(slide)
         furniture = mesh(roomMesh(s.room),"auditorium")
-        overlays = mesh(overlayMesh(s),"sightlines")
-        node(room,entity=ModelEntity(furniture,wood))
-        node(room,entity=ModelEntity(overlays,markers))
+        overlays = OverlayMeshes(s)
+        trackMesh = mesh(overlays.track,"position-track")
+        markerMesh = mesh(overlays.seats,"seat-markers")
+        rayMesh = mesh(overlays.lines,"sightlines")
+        selectionMesh = mesh(overlays.selected,"selected-seat")
+        node(room,entity=ModelEntity(furniture,markers))
+        node(room,entity=ModelEntity(trackMesh,markers))
+        node(room,entity=ModelEntity(markerMesh,markers))
+        node(room,entity=ModelEntity(selectionMesh,markers))
+        rays = node(room,entity=ModelEntity(rayMesh,markers))
+        bestPosition = node(room,entity=ModelEntity(mesh(bestPositionMesh(),"suggestion"),markers))
         node(room,entity=ModelEntity(mesh(slideMesh(),"screen"),screen))
-        node(teacher,entity=ModelEntity(mesh(lecturerMesh(),"speaker"),wood))
+        node(teacher,entity=ModelEntity(mesh(lecturerMesh(),"speaker"),markers))
+        place(s)
 
         val physics = own(PhysicsMaterialResource())
         fun hit(entity: Entity, shape: ShapeResource) {
@@ -118,13 +128,6 @@ private class ClassroomStage {
         hit(backdrop,own(ShapeResource.createBox(Vector3(1.046f,.86f,.015f))))
         add(frame)
         add(backdrop)
-        add(node(null).apply { components.set(EnvironmentLightingSettingsComponent(1.16f)) })
-        add(node(null,transform(-.65f,.84f,.72f,-48f,-38f)).apply {
-            components.set(DirectionalLightComponent(Color4(1f,.93f,.82f,1f),2.45f,false))
-        })
-        add(node(null,transform(.86f,.47f,.68f,-21f,49f)).apply {
-            components.set(DirectionalLightComponent(Color4(.74f,.89f,1f,1f),1.10f,false))
-        })
         last = s
         Log.i(TAG,"ready seat=${s.seat} cm=${s.cm} angle=${s.angle}")
     }
@@ -137,14 +140,19 @@ private class ClassroomStage {
     }
 
     private fun place(s: Scene) {
-        val end = Sight.eye(29,s.room).z + .54
-        val diagonal = hypot(end+.50,6.04)
-        val pitch = Math.toRadians(28.0)
-        scale = min(1.035/diagonal,.777/(diagonal*sin(pitch) + 3.65*cos(pitch))).toFloat()
-        frame.components.get<TransformComponent>()?.setScaleVector(Vector3(scale,scale,scale))
-        orbit.components.get<TransformComponent>()?.setEulerAngles(EulerAngles(0f,s.angle,0f))
-        room.components.get<TransformComponent>()?.setPosition(Vector3(0f,-1.49f,((.4-end)/2).toFloat()))
-        teacher.components.get<TransformComponent>()?.setPosition(Vector3(s.cm*.01f,0f,1f))
+        val old = last
+        if (old?.room != s.room) {
+            val end = Sight.eye(29,s.room).z + .54
+            val diagonal = hypot(end+.50,6.04)
+            val pitch = Math.toRadians(28.0)
+            scale = min(1.035/diagonal,.777/(diagonal*sin(pitch) + 3.65*cos(pitch))).toFloat()
+            frame.components.get<TransformComponent>()?.setScaleVector(Vector3(scale,scale,scale))
+            room.components.get<TransformComponent>()?.setPosition(Vector3(0f,-1.49f,((.4-end)/2).toFloat()))
+        }
+        if (old?.angle != s.angle) orbit.components.get<TransformComponent>()?.setEulerAngles(EulerAngles(0f,s.angle,0f))
+        if (old?.cm != s.cm) teacher.components.get<TransformComponent>()?.setPosition(Vector3(s.cm*.01f,0f,1f))
+        if (old?.plan?.bestCm != s.plan.bestCm) bestPosition.components.get<TransformComponent>()?.setPosition(Vector3(s.plan.bestCm*.01f,0f,0f))
+        if (old?.rays != s.rays) rays.enabled = s.rays
     }
 
     private fun project(slide: Bitmap) {
@@ -167,16 +175,20 @@ private class ClassroomStage {
         val old = last ?: return
         project(slide)
         if (old == s) return
+        val begin=if(BuildConfig.DEBUG) java.lang.System.nanoTime() else 0L
         if (old.room != s.room) {
             check(furniture.replaceWithMeshModel(roomMesh(s.room),bounds))
             seats.indices.forEach { placeSeat(it,s.room) }
         }
-        if (old.plan != s.plan || old.room != s.room || old.cm != s.cm ||
-            old.seat != s.seat || old.rays != s.rays || old.focus != s.focus) {
-            check(overlays.replaceWithMeshModel(overlayMesh(s),bounds))
-        }
+        val next = overlays.next(old,s)
+        if (overlays.track !== next.track) check(trackMesh.replaceWithMeshModel(next.track,bounds))
+        if (overlays.seats !== next.seats) check(markerMesh.replaceWithMeshModel(next.seats,bounds))
+        if (overlays.lines !== next.lines) check(rayMesh.replaceWithMeshModel(next.lines,bounds))
+        if (overlays.selected !== next.selected) check(selectionMesh.replaceWithMeshModel(next.selected,bounds))
         place(s)
+        overlays = next
         last = s
+        if(BuildConfig.DEBUG) Desk.modelUpdated(s,begin)
     }
 
     var dragging = false
@@ -248,7 +260,7 @@ private class ClassroomStage {
 @Composable
 fun WindowContainerScope.Classroom(
     modifier: Modifier, s: Scene, slide: Bitmap, onSeat: (Int) -> Unit,
-    onMove: (Int) -> Unit, onTurn: (Float) -> Unit
+    onMove: (Int) -> Unit, onEnd: () -> Unit, onTurn: (Float) -> Unit
 ) {
     val stage = remember { ClassroomStage() }
     val metresPerPixel = with(LocalPhysicalLengthConverter.current) {
@@ -258,15 +270,16 @@ fun WindowContainerScope.Classroom(
     val current by rememberUpdatedState(s)
     val select by rememberUpdatedState(onSeat)
     val move by rememberUpdatedState(onMove)
+    val finish by rememberUpdatedState(onEnd)
     val turn by rememberUpdatedState(onTurn)
-    DisposableEffect(stage) { onDispose { stage.dispose() } }
+    DisposableEffect(stage) { onDispose { if (stage.dragging) finish(); stage.dispose() } }
     Box(modifier) {
         SpatialView(
             modifier = Modifier.pointerInput(stage,metresPerPixel) {
                 detectSpatialDragGesture(
                     context = context, targetedToEntity = TargetEntity.any(),
                     onDragStart = { _, v -> stage.begin(v.targetEntity,current) },
-                    onDragCancel = { stage.end() }, onDragEnd = { stage.end() },
+                    onDragCancel = { stage.end(); finish() }, onDragEnd = { stage.end(); finish() },
                     onDrag = { stage.drag(it.dragAmount.x * metresPerPixel,move,turn) }
                 )
             }.pointerInput(stage) {
