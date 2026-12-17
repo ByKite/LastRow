@@ -1,6 +1,8 @@
 package com.bykite.lastrow
 
 import com.pico.spatial.core.ecs.resource.MeshModel
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -46,6 +48,74 @@ class MeshTest {
         assertNotEquals(layers.selected.positions,updated.selected.positions)
         assertSame(updated.selected,updated.next(moved,moved.copy(rays=true)).selected)
         assertNotEquals(updated.selected.positions,updated.next(moved,moved.copy(seat=25)).selected.positions)
+    }
+
+    @Test fun stopMarkerCollapsesOnlyWhenTheSelectedRayIsClear() {
+        val base = OverlayMeshes(start)
+        val seen = mutableSetOf<Boolean>()
+        for (cm in -150..150 step 5) {
+            val scene = start.copy(cm=cm,plan=Sight.plan(start.room,start.focus,cm))
+            val hit = scene.plan.hits[scene.seat]
+            val selected = base.next(start,scene).selected
+            assertEquals(base.selected.triangleIndices,selected.triangleIndices)
+            assertEquals(base.selected.positions.size,selected.positions.size)
+            val clear = hit.blocker == -2
+            seen.add(clear)
+            val marker = selected.positions.takeLast(8*7)
+            assertEquals(clear,marker.all {
+                it.x==hit.stop.x.toFloat() && it.y==hit.stop.y.toFloat() && it.z==hit.stop.z.toFloat()
+            })
+        }
+        assertEquals(setOf(true,false),seen)
+    }
+
+    @Test fun streamingKeepsEveryVertexAndOnlyRewritesChangingAttributes() {
+        fun checkStream(stream: OverlayStream, first: MeshModel, next: MeshModel, newRoom: Boolean) {
+            fun encode(slot: Int, mesh: MeshModel): ByteBuffer {
+                val out = ByteBuffer.allocateDirect(stream.stride(slot)*mesh.positions.size)
+                assertTrue(stream.write(slot,mesh,out))
+                assertEquals(out.capacity(),out.position())
+                out.flip()
+                return out.order(ByteOrder.LITTLE_ENDIAN)
+            }
+            val buffers = Array(2) { encode(it,first) }
+            val slots = mutableListOf<Int>()
+            stream.update(newRoom) { slot ->
+                slots.add(slot)
+                buffers[slot] = encode(slot,next)
+            }
+            assertEquals(if (newRoom && stream==OverlayStream.SEATS) 2 else 1,slots.size)
+            for (i in next.positions.indices) {
+                val pos = next.positions[i]
+                assertEquals(pos.x,buffers[0].float,0f)
+                assertEquals(pos.y,buffers[0].float,0f)
+                assertEquals(pos.z,buffers[0].float,0f)
+                val normal = next.normals!![i]
+                val n = buffers[if (stream==OverlayStream.SEATS) 0 else 1]
+                assertEquals(normal.x,n.float,0f)
+                assertEquals(normal.y,n.float,0f)
+                assertEquals(normal.z,n.float,0f)
+                assertEquals(0f,n.float,0f)
+                assertEquals(0f,n.float,0f)
+                assertEquals(1f,n.float,0f)
+                assertEquals(1f,n.float,0f)
+                assertEquals(-1,n.int)
+                val uv = next.uv0!![i]
+                val color = buffers[if (stream==OverlayStream.SEATS) 1 else 0]
+                assertEquals(uv.x,color.float,0f)
+                assertEquals(uv.y,color.float,0f)
+            }
+            assertEquals(first.triangleIndices,next.triangleIndices)
+            assertFalse(stream.write(0,next,ByteBuffer.allocate(1)))
+        }
+        val base = OverlayMeshes(start)
+        for (room in listOf(start.room,Room(2.5,.8,.2,true))) {
+            val scene = start.copy(room=room,cm=-25,plan=Sight.plan(room,start.focus,-25))
+            val next = base.next(start,scene)
+            checkStream(OverlayStream.SEATS,base.seats,next.seats,room!=start.room)
+            checkStream(OverlayStream.LINES,base.lines,next.lines,room!=start.room)
+            checkStream(OverlayStream.LINES,base.selected,next.selected,room!=start.room)
+        }
     }
 
     @Test fun incrementalAndFreshMeshesAgreeAtEveryStation() {

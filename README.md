@@ -13,7 +13,7 @@
 
 ![同一次左移后，第六排第一座的负号被挡。右窗为全班的受挡分布](docs/03-affected.jpg)
 
-### 启动 1.1.0
+### 启动 1.2.0
 
 需要 PICO OS 6 空间运行环境、arm64-v8a、Android API 35 或更新。无需账号与网络。图为 **PICO 模拟器截图**，未做实体头显或教室实测。
 
@@ -63,9 +63,9 @@ flowchart LR
 
 ### 复测与素材
 
-[拖动性能与复测步骤](docs/PERFORMANCE.md)列出两版对照和测量范围。实地核验可直接使用[投影原图](docs/signal.png)和[分工记录表](docs/CLASSROOM.md)。
+[拖动性能与复测步骤](docs/PERFORMANCE.md)列出两版对照和测量范围。三窗单席拖动的应用均值为 39.07 FPS，未稳定到 60 FPS。实地核验可直接使用[投影原图](docs/signal.png)和[分工记录表](docs/CLASSROOM.md)。
 
-[长稳脚本](scripts/soak.py)使用 PICO Emulator 6.3.0 自带的测试客户端。在独占的 2560×2558 模拟器上保留默认三窗，切到右手柄模式，点「重来」。端口 5037、20178，设备 emulator-5554。传入客户端路径与工具条中心在全屏截图中的归一化纵坐标。用 `--left-x`、`--best-x`、`--reset-x`、`--seat-y` 校准，用 `--log` 追加写入记录。先用 `--seconds 1` 校准一轮，正式执行默认 1800 秒。窗口位置不同请按实际截图校正。脚本会改变排练状态，逐次核对进程、座位、站位和受挡数，记录重试和每轮内存。
+[长稳脚本](scripts/soak.py)使用 PICO Emulator 6.3.0 自带的测试客户端。在独占的 2560×2558 模拟器上保留默认三窗，切到右手柄模式，点「重来」。端口 5037、20178，设备 emulator-5554。传入客户端路径与工具条中心在全屏截图中的归一化纵坐标。用 `--left-x`、`--best-x`、`--reset-x`、`--seat-x`、`--seat-y` 校准，用 `--log` 追加写入记录。先用 `--seconds 1` 校准一轮，正式执行默认 1800 秒。窗口位置不同请按实际截图校正。脚本会改变排练状态，逐次核对进程、座位、站位和受挡数，记录重试和每轮内存。
 
 ```powershell
 python .\scripts\soak.py <client.py路径> 0.6685 --seconds 1 --log trial.jsonl

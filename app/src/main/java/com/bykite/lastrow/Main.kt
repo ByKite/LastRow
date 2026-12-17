@@ -175,6 +175,13 @@ internal enum class Pane(val id:String){
     }
 }
 
+@Composable private fun WindowContainerScope.Diorama() {
+    val image=Desk.slide ?: return
+    Classroom(Modifier.fillMaxSize(),{Desk.scene},image,Desk::seat,Desk::drag,Desk::finishDrag) {
+        if(it.isFinite()) Desk.set(Desk.state.copy(angle=it%360f),continuous=true)
+    }
+}
+
 @Composable private fun WindowContainerScope.Stage(tag:String) {
     Pane.STUDIO.Track(tag)
     val nav=LocalSpatialNavigator.current
@@ -183,11 +190,7 @@ internal enum class Pane(val id:String){
     val side by remember { derivedStateOf { Desk.state.angle==69f } }
     PicoTheme {
         Box(Modifier.windowConstraints(1100.dp,960.dp,1100.dp)) {
-            Desk.slide?.let { bitmap ->
-                this@Stage.Classroom(Modifier.fillMaxSize(),Desk.scene,bitmap,Desk::seat,Desk::drag,Desk::finishDrag) {
-                    if(it.isFinite()) Desk.set(Desk.state.copy(angle=it%360f),continuous=true)
-                }
-            }
+            this@Stage.Diorama()
             Toolbar(contentConfiguration=ToolbarDefaults.contentConfiguration(
                 enableMaterial=false,backgroundColor=Palette.panel,cornerSize=24.dp,
                 contentPadding=PaddingValues(horizontal=14.dp,vertical=12.dp)

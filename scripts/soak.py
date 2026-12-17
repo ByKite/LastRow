@@ -16,6 +16,7 @@ parser.add_argument('client', type=Path, help='Emulator test server client.py')
 parser.add_argument('toolbar_y', type=float)
 parser.add_argument('--lock', type=Path, help='Optional exclusive device lock JSON')
 parser.add_argument('--seconds', type=int, default=1800)
+parser.add_argument('--seat-x', type=float, default=.767, help='Absolute normalized X of row 6 seat 1')
 parser.add_argument('--seat-y', type=float, help='Absolute normalized Y of row 6 seat 1')
 parser.add_argument('--left-x', type=float, default=.568)
 parser.add_argument('--best-x', type=float, default=.620)
@@ -25,7 +26,7 @@ args = parser.parse_args()
 if not .60 < args.toolbar_y < .8 or args.seconds < 1 or not args.client.is_file():
     parser.error("Check the controller client, duration and centered toolbar position")
 seat_y = args.toolbar_y - .1575 if args.seat_y is None else args.seat_y
-if not all(0 <= v <= 1 for v in (seat_y, args.left_x, args.best_x, args.reset_x)):
+if not all(0 <= v <= 1 for v in (args.seat_x, seat_y, args.left_x, args.best_x, args.reset_x)):
     parser.error("Expected normalized coordinates between 0 and 1")
 
 def guard():
@@ -78,7 +79,7 @@ def target(seat,cm,hit,count):
 
 steps=[
     ('left',args.left_x,args.toolbar_y,target(27,-25,0,10)),
-    ('affected',.767,seat_y,target(25,-25,51,10)),
+    ('affected',args.seat_x,seat_y,target(25,-25,51,10)),
     ('best',args.best_x,args.toolbar_y,target(25,-70,0,0)),
     ('reset',args.reset_x,args.toolbar_y,target(27,0,51,12)),
 ]

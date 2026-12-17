@@ -6,7 +6,12 @@ data class Pt(val x: Double, val y: Double, val z: Double)
 data class Focus(val x: Double = 0.0, val y: Double = 1.65, val w: Double = 0.16, val h: Double = 0.034)
 data class Room(val first: Double = 3.5, val pitch: Double = 1.0, val rise: Double = 0.0, val heads: Boolean = false)
 data class Hit(val covered: Int, val stop: Pt, val blocker: Int)
-data class Plan(val hits: List<Hit>, val counts: List<Int>, val bestCm: Int)
+data class Plan(val hits: List<Hit>, val counts: List<Int>, val bestCm: Int) {
+    // Each bit corresponds to one of the 30 seat buttons, including edge obstructions.
+    val blockedMask = hits.foldIndexed(0) { index, mask, hit ->
+        if (hit.covered > 0) mask or (1 shl index) else mask
+    }
+}
 
 object Sight {
     private const val CLEAR = -2
@@ -62,7 +67,12 @@ object Sight {
         val covered: Array<ByteArray>, val blockers: Array<ByteArray>,
         val counts: List<Int>, val candidates: List<Int>
     ) {
-        fun at(current: Int): Plan {
+        // Only visited positions in the current room and focus are retained.
+        private val plans = arrayOfNulls<Plan>(teacherX.size)
+
+        fun at(current: Int): Plan = plans[current] ?: resolve(current).also { plans[current] = it }
+
+        private fun resolve(current: Int): Plan {
             val hits = List(eyes.size) { i ->
                 val eye = eyes[i]
                 val blocker = blockers[i][current].toInt()

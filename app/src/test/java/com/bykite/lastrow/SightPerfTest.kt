@@ -7,6 +7,22 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class SightPerfTest {
+    @Test fun draggingBackThroughTheSamePositionsReusesPlansWithoutChangingAnySeat() {
+        val cache = Sight.Cache()
+        val room = Room(heads = true)
+        val focus = Focus()
+        val positions = (-150..150 step 5).associateWith { cache.plan(room,focus,it) }
+        for ((cm,plan) in positions.entries.reversed()) {
+            assertSame(plan,cache.plan(room.copy(),focus.copy(),cm))
+            plan.hits.forEachIndexed { i,hit ->
+                assertEquals(hit.covered>0,plan.blockedMask and (1 shl i)!=0)
+            }
+            assertEquals(plan.counts[(cm+150)/5],Integer.bitCount(plan.blockedMask))
+        }
+        cache.plan(room,focus.copy(y=2.2),0)
+        assertNotSame(positions[0],cache.plan(room,focus,0))
+    }
+
     @Test fun movingReusesOneTableButResolvesDistanceTiesAgain() {
         val cache = Sight.Cache()
         val room = Room()

@@ -39,9 +39,9 @@ private class ClassroomStage {
     private lateinit var furniture: MeshResource
     private lateinit var overlays: OverlayMeshes
     private lateinit var trackMesh: MeshResource
-    private lateinit var markerMesh: MeshResource
-    private lateinit var rayMesh: MeshResource
-    private lateinit var selectionMesh: MeshResource
+    private lateinit var markerMesh: StreamingMesh
+    private lateinit var rayMesh: StreamingMesh
+    private lateinit var selectionMesh: StreamingMesh
     private lateinit var rays: Entity
     private lateinit var screen: UnlitMaterial
     private var active: TextureResource? = null
@@ -76,6 +76,34 @@ private class ClassroomStage {
     private fun mesh(model: MeshModel, name: String) =
         own(MeshResource.createWithMeshModel(model,bounds,name))
 
+    private inner class StreamingMesh(model: MeshModel, val name: String, val layout: OverlayStream) {
+        private var streaming = true
+        val resource = try {
+            own(layout.create(model,bounds,name))
+        } catch (e: Exception) {
+            Log.w(TAG,"$name stream creation failed, using MeshModel",e)
+            streaming = false
+            mesh(model,name)
+        }
+
+        fun update(next: MeshModel, newRoom: Boolean = false) {
+            if (streaming) {
+                try {
+                    layout.update(newRoom) { slot ->
+                        check(resource.updateRawMeshVertexBuffer(slot) { layout.write(slot,next,it) }) {
+                            "Vertex buffer $slot rejected"
+                        }
+                    }
+                    return
+                } catch (e: Exception) {
+                    Log.w(TAG,"$name stream update failed, using MeshModel",e)
+                    streaming = false
+                }
+            }
+            check(resource.replaceWithMeshModel(next,bounds))
+        }
+    }
+
     private fun plain() = own(UnlitMaterial.create(BlendingMode.OPAQUE)).apply {
         setBaseColor(Color4.WHITE)
         setCullingMode(MaterialCullingMode.NONE)
@@ -97,14 +125,14 @@ private class ClassroomStage {
         furniture = mesh(roomMesh(s.room),"auditorium")
         overlays = OverlayMeshes(s)
         trackMesh = mesh(overlays.track,"position-track")
-        markerMesh = mesh(overlays.seats,"seat-markers")
-        rayMesh = mesh(overlays.lines,"sightlines")
-        selectionMesh = mesh(overlays.selected,"selected-seat")
+        markerMesh = StreamingMesh(overlays.seats,"seat-markers",OverlayStream.SEATS)
+        rayMesh = StreamingMesh(overlays.lines,"sightlines",OverlayStream.LINES)
+        selectionMesh = StreamingMesh(overlays.selected,"selected-seat",OverlayStream.LINES)
         node(room,entity=ModelEntity(furniture,markers))
         node(room,entity=ModelEntity(trackMesh,markers))
-        node(room,entity=ModelEntity(markerMesh,markers))
-        node(room,entity=ModelEntity(selectionMesh,markers))
-        rays = node(room,entity=ModelEntity(rayMesh,markers))
+        node(room,entity=ModelEntity(markerMesh.resource,markers))
+        node(room,entity=ModelEntity(selectionMesh.resource,markers))
+        rays = node(room,entity=ModelEntity(rayMesh.resource,markers))
         bestPosition = node(room,entity=ModelEntity(mesh(bestPositionMesh(),"suggestion"),markers))
         node(room,entity=ModelEntity(mesh(slideMesh(),"screen"),screen))
         node(teacher,entity=ModelEntity(mesh(lecturerMesh(),"speaker"),markers))
@@ -182,9 +210,9 @@ private class ClassroomStage {
         }
         val next = overlays.next(old,s)
         if (overlays.track !== next.track) check(trackMesh.replaceWithMeshModel(next.track,bounds))
-        if (overlays.seats !== next.seats) check(markerMesh.replaceWithMeshModel(next.seats,bounds))
-        if (overlays.lines !== next.lines) check(rayMesh.replaceWithMeshModel(next.lines,bounds))
-        if (overlays.selected !== next.selected) check(selectionMesh.replaceWithMeshModel(next.selected,bounds))
+        if (overlays.seats !== next.seats) markerMesh.update(next.seats,old.room!=s.room)
+        if (overlays.lines !== next.lines) rayMesh.update(next.lines)
+        if (overlays.selected !== next.selected) selectionMesh.update(next.selected)
         place(s)
         overlays = next
         last = s
@@ -257,9 +285,19 @@ private class ClassroomStage {
     }
 }
 
+// Keep gesture handling and the SpatialView itself out of the per-position composition.
+@Composable private fun ApplyScene(stage: ClassroomStage, current: () -> Scene, slide: Bitmap) {
+    val scene = current()
+    SideEffect {
+        try {
+            stage.update(scene,slide)
+        } catch (e: Exception) { Log.e(TAG,"Could not update classroom",e) }
+    }
+}
+
 @Composable
 fun WindowContainerScope.Classroom(
-    modifier: Modifier, s: Scene, slide: Bitmap, onSeat: (Int) -> Unit,
+    modifier: Modifier, scene: () -> Scene, slide: Bitmap, onSeat: (Int) -> Unit,
     onMove: (Int) -> Unit, onEnd: () -> Unit, onTurn: (Float) -> Unit
 ) {
     val stage = remember { ClassroomStage() }
@@ -267,7 +305,7 @@ fun WindowContainerScope.Classroom(
         dpToLength(1.dp, LengthUnit.Meters) / density
     }
     val context = LocalContext.current
-    val current by rememberUpdatedState(s)
+    ApplyScene(stage,scene,slide)
     val select by rememberUpdatedState(onSeat)
     val move by rememberUpdatedState(onMove)
     val finish by rememberUpdatedState(onEnd)
@@ -278,7 +316,7 @@ fun WindowContainerScope.Classroom(
             modifier = Modifier.pointerInput(stage,metresPerPixel) {
                 detectSpatialDragGesture(
                     context = context, targetedToEntity = TargetEntity.any(),
-                    onDragStart = { _, v -> stage.begin(v.targetEntity,current) },
+                    onDragStart = { _, v -> stage.begin(v.targetEntity,scene()) },
                     onDragCancel = { stage.end(); finish() }, onDragEnd = { stage.end(); finish() },
                     onDrag = { stage.drag(it.dragAmount.x * metresPerPixel,move,turn) }
                 )
@@ -287,16 +325,11 @@ fun WindowContainerScope.Classroom(
             },
             initial = { content, _ ->
                 try {
-                    stage.create(s,slide) { content.addEntity(it) }
+                    stage.create(scene(),slide) { content.addEntity(it) }
                 } catch (e: Exception) {
                     Log.e(TAG,"Could not initialize classroom",e)
                     stage.dispose()
                 }
-            },
-            update = { _, _ ->
-                try {
-                    stage.update(s,slide)
-                } catch (e: Exception) { Log.e(TAG,"Could not update classroom",e) }
             }
         )
     }

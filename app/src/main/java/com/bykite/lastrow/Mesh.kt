@@ -1,9 +1,12 @@
 package com.bykite.lastrow
 
 import android.graphics.Bitmap
-import com.pico.spatial.core.ecs.resource.MeshModel
+import com.pico.spatial.core.ecs.BoundingBox
+import com.pico.spatial.core.ecs.resource.*
 import com.pico.spatial.core.math.Vector2
 import com.pico.spatial.core.math.Vector3
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.IdentityHashMap
 import kotlin.math.*
 
@@ -269,13 +272,73 @@ private fun selectedMesh(s: Scene): MeshModel = with(Parts(flat=true)) {
     oval(Swatch.AMBER,p.pin(s.room)+Pt(0.0,.227,0.0),.06,.06,.06,6)
     val hit = s.plan.hits[s.seat]
     rod(hit.rayColor,p,hit.stop,.024)
-    if (hit.blocker != -2) oval(hit.rayColor,hit.stop,.053,.053,.053,8)
+    // Zero-area triangles hide the dot without changing the selected ray's index buffer.
+    val radius = if (hit.blocker == -2) 0.0 else .053
+    oval(hit.rayColor,hit.stop,radius,radius,radius,8)
     model()
 }
 
 private fun lineMesh(s: Scene): MeshModel = with(Parts(flat=true)) {
     s.plan.hits.forEachIndexed { i, hit -> rod(hit.rayColor,Sight.eye(i,s.room),hit.stop,.008) }
     model()
+}
+
+// Both layouts have fixed topology. Slot 0 always starts with POSITION.
+// On a speaker move, seats need UV alone and rays need POSITION + UV together.
+internal enum class OverlayStream(val colorSlot: Int) {
+    SEATS(1), LINES(0);
+
+    fun stride(slot: Int) = (if (slot==0) 12 else 0) + (if (slot==colorSlot) 8 else 32)
+
+    inline fun update(newRoom: Boolean, send: (Int) -> Unit) {
+        if (newRoom && this==SEATS) send(0)
+        send(colorSlot)
+    }
+
+    fun write(slot: Int, model: MeshModel, out: ByteBuffer): Boolean {
+        if (out.remaining() < stride(slot)*model.positions.size) return false
+        out.order(ByteOrder.LITTLE_ENDIAN)
+        val colors = if (slot==colorSlot) checkNotNull(model.uv0) else null
+        val normals = if (slot!=colorSlot) checkNotNull(model.normals) else null
+        for (i in model.positions.indices) {
+            if (slot==0) model.positions[i].let { out.putFloat(it.x).putFloat(it.y).putFloat(it.z) }
+            normals?.get(i)?.let {
+                out.putFloat(it.x).putFloat(it.y).putFloat(it.z)
+                // Flat markers use UP normals. Supply the tangent and opaque white vertex tint explicitly.
+                out.putFloat(0f).putFloat(0f).putFloat(1f).putFloat(1f).putInt(-1)
+            }
+            colors?.get(i)?.let { out.putFloat(it.x).putFloat(it.y) }
+        }
+        return true
+    }
+
+    fun create(model: MeshModel, bounds: BoundingBox, name: String): MeshResource {
+        val count = model.triangleIndices.size
+        val fixedSlot = 1-colorSlot
+        val normalOffset = if (fixedSlot==0) 12 else 0
+        val descriptor = RawMeshDescriptorBuilder().use { b ->
+            b.streamLayout(RawMeshStreamLayout(0,0,stride(0)))
+                .streamLayout(RawMeshStreamLayout(1,0,stride(1)))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.POSITION,MeshVertexAttributeType.FLOAT3,false,0,0))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.NORMAL,MeshVertexAttributeType.FLOAT3,false,normalOffset,fixedSlot))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.TANGENT,MeshVertexAttributeType.FLOAT4,false,normalOffset+12,fixedSlot))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.UV0,MeshVertexAttributeType.FLOAT2,false,12*(1-colorSlot),colorSlot))
+                .streamAttribute(RawMeshStreamAttribute(MeshVertexAttribute.COLOR,MeshVertexAttributeType.UBYTE4,true,normalOffset+28,fixedSlot))
+                .vertexCount(model.positions.size).indexCount(count).indexType(MeshIndexSizeType.UNSIGNED_INT)
+                .boundingBox(bounds).isDynamic(true).addSubMesh(0,count,0,name,PrimitiveType.TRIANGLES).build()
+        }
+        return descriptor.use { desc ->
+            RawMesh.create(desc).use { raw ->
+                for (slot in 0..1) check(raw.populateVertexBuffer(slot) { write(slot,model,it) })
+                check(raw.populateIndicesBuffer { out ->
+                    out.order(ByteOrder.LITTLE_ENDIAN)
+                    for (index in model.triangleIndices) out.putInt(index)
+                    true
+                })
+                MeshResource.createWithRawMesh(raw,name)
+            }
+        }
+    }
 }
 
 // Each seat occupies the same contiguous span. Copy only the changed attribute streams.
@@ -320,7 +383,7 @@ internal class OverlayMeshes private constructor(
         if (old.plan === s.plan && old.seat==s.seat && old.rays==s.rays) return this
         val before = old.plan.hits
         val after = s.plan.hits
-        val recolor = before !== after && after.indices.any { before[it].seatColor != after[it].seatColor }
+        val recolor = old.plan.blockedMask!=s.plan.blockedMask
         val focusChanged = old.focus.x!=s.focus.x || old.focus.y!=s.focus.y
         val highlight = old.seat!=s.seat || before[s.seat].stop!=after[s.seat].stop
         return OverlayMeshes(

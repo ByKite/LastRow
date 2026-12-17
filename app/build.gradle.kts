@@ -12,8 +12,8 @@ android {
         applicationId = "com.bykite.lastrow"
         minSdk = 35
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         vectorDrawables { useSupportLibrary = true }
         ndk { abiFilters.add("arm64-v8a") }

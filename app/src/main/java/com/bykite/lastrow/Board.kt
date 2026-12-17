@@ -11,7 +11,9 @@ object Board {
     private const val UNIT=320f
     fun x(m:Double)=W/2+(m*UNIT).toFloat()
     fun y(m:Double)=H-((m-1)*UNIT).toFloat()
-    fun area(f:Focus) = RectF(x(f.x-f.w/2),y(f.y+f.h/2),x(f.x+f.w/2),y(f.y-f.h/2))
+    fun area(f:Focus,rect:RectF=RectF()) = rect.apply {
+        set(x(f.x-f.w/2),y(f.y+f.h/2),x(f.x+f.w/2),y(f.y-f.h/2))
+    }
 
     fun make(resources:Resources, s:Session, own:Bitmap?):Bitmap {
         val out=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888)
@@ -67,11 +69,17 @@ object Board {
         return out
     }
 
-    fun drawSeat(c:Canvas, picture:Bitmap, scene:Scene, original:Boolean, highlight:Boolean, perspective:Boolean) {
-        val eye=Sight.eye(scene.seat,scene.room)
-        val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        if (perspective && !original) {
-            c.drawColor(Color.rgb(8,28,32))
+    // Remember one renderer per room and seat. The slide, focus and lecturer can change independently.
+    class SeatRenderer(room:Room,seat:Int) {
+        private val eye=Sight.eye(seat,room)
+        private val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val frame=Rect(0,0,W,H)
+        private val marker=RectF()
+        private val collar=Path().apply {
+            moveTo(-.094f,.14f);lineTo(.094f,.14f);lineTo(0f,.24f);close()
+        }
+        private val head=Path().apply { addOval(-.108f,-.136f,.108f,.136f,Path.Direction.CW) }
+        private val transform=run {
             val corners=floatArrayOf(0f,0f,W.toFloat(),0f,W.toFloat(),H.toFloat(),0f,H.toFloat())
             val projected=FloatArray(8)
             for(i in 0..3) {
@@ -79,66 +87,76 @@ object Board {
                 projected[2*i]=((.5+u)*W).toFloat()
                 projected[2*i+1]=((.5+v)*H).toFloat()
             }
-            val transform=Matrix()
-            if(transform.setPolyToPoly(corners,0,projected,0,4)) c.concat(transform)
-            c.clipRect(0,0,W,H)
+            Matrix().takeIf { it.setPolyToPoly(corners,0,projected,0,4) }
         }
-        c.drawBitmap(picture,null,Rect(0,0,W,H),p)
-        if(!original){
-            fun project(px:Double,py:Double,z:Double) {
-                val factor=eye.z/(eye.z-z)
-                c.translate(x(eye.x+(px-eye.x)*factor),y(eye.y+(py-eye.y)*factor))
-                val unit=UNIT*factor.toFloat()
-                c.scale(unit,unit)
-            }
-            c.save()
-            project(scene.cm/100.0,1.63,1.0)
-            p.color=Color.rgb(134,67,41)
-            c.drawRect(-.061f,.08f,.061f,.15f,p)
-            p.color=Color.rgb(202,83,34)
-            c.drawRect(-.23f,.14f,.23f,1.63f,p)
-            p.color=Color.rgb(153,57,24)
-            c.drawRect(-.23f,.14f,-.155f,1.63f,p)
-            c.drawRect(.155f,.14f,.23f,1.63f,p)
-            p.color=Color.rgb(255,217,150)
-            val collar=Path().apply {
-                moveTo(-.094f,.14f);lineTo(.094f,.14f);lineTo(0f,.24f);close()
-            }
-            c.drawPath(collar,p)
-            c.drawRoundRect(.035f,.265f,.125f,.327f,.012f,.012f,p)
-            p.color=Color.rgb(71,49,41)
-            val head=Path().apply { addOval(-.108f,-.136f,.108f,.136f,Path.Direction.CW) }
-            c.drawPath(head,p)
-            c.clipPath(head)
-            p.color=Color.rgb(171,108,70)
-            c.drawOval(-.092f,-.086f,.092f,.132f,p)
-            p.color=Color.rgb(71,49,41)
-            c.drawOval(-.1f,-.128f,.095f,-.056f,p)
-            c.drawCircle(-.037f,.004f,.009f,p)
-            c.drawCircle(.037f,.004f,.009f,p)
-            p.style=Paint.Style.STROKE
-            p.strokeWidth=.007f
-            c.drawCircle(-.037f,.004f,.031f,p)
-            c.drawCircle(.037f,.004f,.031f,p)
-            c.drawLine(-.008f,0f,.008f,0f,p)
-            c.drawArc(-.024f,.04f,.024f,.078f,20f,140f,false,p)
+
+        private class Projection(val x:Float,val y:Float,val scale:Float)
+        private val students=Array(if(room.heads) seat/5*5 else 0) { i ->
+            val student=Sight.eye(i,room)
+            val factor=eye.z/(eye.z-student.z)
+            Projection(x(eye.x+(student.x-eye.x)*factor),y(eye.y+(student.y-.02-eye.y)*factor),UNIT*factor.toFloat())
+        }
+        private val factor=eye.z/(eye.z-1.0)
+        private val teacherY=y(eye.y+(1.63-eye.y)*factor)
+        private val unit=UNIT*factor.toFloat()
+
+        fun drawSeat(c:Canvas,image:Bitmap,scene:Scene,original:Boolean,pin:Boolean,perspective:Boolean) {
             p.style=Paint.Style.FILL
-            c.restore()
-            if(scene.room.heads) for(i in 0 until scene.seat/5*5) {
-                val student=Sight.eye(i,scene.room)
-                c.save()
-                project(student.x, student.y-.02,student.z)
-                p.color=if(i==scene.plan.hits[scene.seat].blocker) Color.rgb(113,61,48) else Color.rgb(38,61,65)
-                c.drawOval(-.103f,-.135f,.103f,.135f,p)
-                c.restore()
+            p.color=Color.BLACK
+            p.strokeWidth=0f
+            if(perspective && !original) {
+                c.drawColor(Color.rgb(8,28,32))
+                if(transform!=null) c.concat(transform)
+                c.clipRect(0,0,W,H)
             }
-        }
-        if(highlight) {
-            val r=area(scene.focus)
-            p.color=Color.rgb(245,132,23)
-            p.style=Paint.Style.STROKE
-            p.strokeWidth=5f
-            c.drawRect(r,p)
+            c.drawBitmap(image,null,frame,p)
+            if(!original) {
+                c.save()
+                c.translate(x(eye.x+(scene.cm/100.0-eye.x)*factor),teacherY)
+                c.scale(unit,unit)
+                p.color=Color.rgb(134,67,41)
+                c.drawRect(-.061f,.08f,.061f,.15f,p)
+                p.color=Color.rgb(202,83,34)
+                c.drawRect(-.23f,.14f,.23f,1.63f,p)
+                p.color=Color.rgb(153,57,24)
+                c.drawRect(-.23f,.14f,-.155f,1.63f,p)
+                c.drawRect(.155f,.14f,.23f,1.63f,p)
+                p.color=Color.rgb(255,217,150)
+                c.drawPath(collar,p)
+                c.drawRoundRect(.035f,.265f,.125f,.327f,.012f,.012f,p)
+                p.color=Color.rgb(71,49,41)
+                c.drawPath(head,p)
+                c.clipPath(head)
+                p.color=Color.rgb(171,108,70)
+                c.drawOval(-.092f,-.086f,.092f,.132f,p)
+                p.color=Color.rgb(71,49,41)
+                c.drawOval(-.1f,-.128f,.095f,-.056f,p)
+                c.drawCircle(-.037f,.004f,.009f,p)
+                c.drawCircle(.037f,.004f,.009f,p)
+                p.style=Paint.Style.STROKE
+                p.strokeWidth=.007f
+                c.drawCircle(-.037f,.004f,.031f,p)
+                c.drawCircle(.037f,.004f,.031f,p)
+                c.drawLine(-.008f,0f,.008f,0f,p)
+                c.drawArc(-.024f,.04f,.024f,.078f,20f,140f,false,p)
+                p.style=Paint.Style.FILL
+                c.restore()
+                for(i in students.indices) {
+                    val student=students[i]
+                    c.save()
+                    c.translate(student.x,student.y)
+                    c.scale(student.scale,student.scale)
+                    p.color=if(i==scene.plan.hits[scene.seat].blocker) Color.rgb(113,61,48) else Color.rgb(38,61,65)
+                    c.drawOval(-.103f,-.135f,.103f,.135f,p)
+                    c.restore()
+                }
+            }
+            if(pin) {
+                p.color=Color.rgb(245,132,23)
+                p.style=Paint.Style.STROKE
+                p.strokeWidth=5f
+                c.drawRect(area(scene.focus,marker),p)
+            }
         }
     }
 }
